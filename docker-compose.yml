@@ -1,0 +1,191 @@
+name: banco-copilot
+
+# Env compartilhado entre langfuse (web) e langfuse-worker. Extension field no topo
+# (campos x-* só são permitidos na raiz do compose, não dentro de services).
+x-langfuse-env: &langfuse-env
+  DATABASE_URL: postgresql://copilot:copilot@postgres:5432/langfuse
+  SALT: change-me-langfuse-salt
+  ENCRYPTION_KEY: 8cfa61004b951c3d3cb686baac7e5b54f07451c565a9310a098a5d417a595bc9
+  TELEMETRY_ENABLED: "false"
+  LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "true"
+  # ClickHouse — armazenamento analítico de traces/observations/scores na v3.
+  CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_PASSWORD: clickhouse
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  # Redis — reusa o serviço "redis" (sem auth). O app fica isolado na DB 1; o
+  # Langfuse usa a DB 0 (BullMQ), evitando colisão de chaves.
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  # MinIO (S3-compatible) — upload de eventos e mídia exigido pela ingestão v3.
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: copilot
+      POSTGRES_PASSWORD: copilot
+      POSTGRES_DB: banco_copilot
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Scripts de init rodam em ordem alfabética na primeira subida do volume.
+      - ./db/00_create_langfuse_db.sql:/docker-entrypoint-initdb.d/00_create_langfuse_db.sql:ro
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U copilot -d banco_copilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    command: redis-server --appendonly yes
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    env_file: .env
+    environment:
+      # Sobrescreve para apontar ao serviço postgres dentro da rede do compose.
+      DATABASE_URL: postgresql+asyncpg://copilot:copilot@postgres:5432/banco_copilot
+      LANGFUSE_HOST: http://langfuse:3000
+      # App usa a DB 1 do Redis; o Langfuse (BullMQ) usa a DB 0 no mesmo container.
+      REDIS_URL: redis://redis:6379/1
+      REDIS_ENABLED: "true"
+      # Ollama roda no host; o container o acessa via host.docker.internal.
+      OLLAMA_HOST: http://host.docker.internal:11434
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["uvicorn", "banco_copilot.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://copilot:copilot@postgres:5432/banco_copilot
+      OLLAMA_HOST: http://host.docker.internal:11434
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "banco_copilot.worker"]
+
+  # ─── Langfuse v3 (observabilidade) ─────────────────────────────────────────
+  # A v3 é uma stack distribuída: web + worker + ClickHouse (OLAP) + MinIO (blob
+  # storage de eventos), reusando o Postgres (db "langfuse") e o Redis já existentes.
+  # O env compartilhado entre web e worker fica na âncora x-langfuse-env (topo do arquivo).
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3
+    restart: unless-stopped
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: clickhouse
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - clickhouse_logs:/var/log/clickhouse-server
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  minio:
+    image: minio/minio
+    restart: unless-stopped
+    entrypoint: sh
+    # Cria o bucket "langfuse" antes de iniciar o servidor.
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: miniosecret
+    ports:
+      - "9091:9001"  # console MinIO (opcional, para inspeção)
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    restart: unless-stopped
+    depends_on: &langfuse-depends-on
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      <<: *langfuse-env
+
+  langfuse:
+    image: langfuse/langfuse:3
+    restart: unless-stopped
+    depends_on: *langfuse-depends-on
+    ports:
+      - "3000:3000"
+    environment:
+      <<: *langfuse-env
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: change-me-langfuse-nextauth-secret
+      # Headless init: provisiona org/projeto + as MESMAS chaves do .env no 1º boot,
+      # de modo que o tracing do app funcione sem configuração manual na UI.
+      LANGFUSE_INIT_ORG_ID: banco-copilot-org
+      LANGFUSE_INIT_ORG_NAME: Banco Copilot
+      LANGFUSE_INIT_PROJECT_ID: banco-copilot
+      LANGFUSE_INIT_PROJECT_NAME: Banco Copilot
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-9cbe48df-e3c1-4094-92fa-123896534ad3
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-9258eae0-1205-4c5d-a687-1681a4dab014
+      LANGFUSE_INIT_USER_EMAIL: admin@banco-copilot.local
+      LANGFUSE_INIT_USER_NAME: Admin
+      LANGFUSE_INIT_USER_PASSWORD: copilot123
+
+volumes:
+  pgdata:
+  redis_data:
+  clickhouse_data:
+  clickhouse_logs:
+  minio_data:

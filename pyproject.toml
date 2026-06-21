@@ -1,0 +1,89 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "banco-copilot"
+version = "0.1.0"
+description = "Assistente corporativo multi-agente para o setor bancário (FastAPI + LangGraph + MCP + RAG)."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Banco Copilot Team" }]
+dependencies = [
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.29",
+    "langgraph>=0.2",
+    "langgraph-checkpoint-postgres>=2.0",
+    "langchain>=0.3",
+    "langchain-core>=0.3",
+    "langchain-openai>=0.2",
+    "langchain-ollama>=0.1",
+    "psycopg[binary]>=3.1",
+    # SDK fixado em v2 mesmo com o servidor v3 (docker-compose: langfuse/langfuse:3).
+    # O servidor v3 aceita a ingestão do SDK v2, e manter o SDK v2 preserva o método
+    # client.trace()/score()/update() usado pelo LangfuseService — os SDKs v3/v4 o
+    # removeram em favor da API baseada em OpenTelemetry (@observe/spans).
+    "langfuse>=2.40,<3",
+    "python-jose[cryptography]>=3.3",
+    "passlib[bcrypt]>=1.7",
+    "slowapi>=0.1.9",
+    "python-multipart>=0.0.9",
+    "structlog>=24.1",
+    "prometheus-client>=0.20",
+    "tenacity>=8.3",
+    "redis[asyncio]>=5.0",
+]
+
+[project.optional-dependencies]
+rag = [
+    "langchain-postgres>=0.0.12",
+    "flashrank>=0.2.9",
+]
+mcp = [
+    "mcp>=1.0",
+]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=5.0",
+    "httpx>=0.27",
+    "ruff>=0.5",
+    "aiosqlite>=0.20",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"banco_copilot" = ["prompts/*.md"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["src/banco_copilot"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4"]
+ignore = ["B008"]  # FastAPI Depends() em defaults é idiomático
+
+[tool.ruff.lint.per-file-ignores]
+# Em testes toleramos linhas longas (fixtures/asserts) e imports de conveniência.
+"tests/**" = ["E501"]

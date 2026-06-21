@@ -1,0 +1,152 @@
+// =============================================================================
+// DIAGRAMA 1 — Arquitetura geral (infra + camadas da aplicação)
+// Cole este bloco em um elemento "Diagram as Code" no Eraser (app.eraser.io)
+// =============================================================================
+
+direction down
+colorMode pastel
+typeface clean
+
+// --- Cliente ---
+Cliente {
+  ChatUI [label: "chat.html", icon: browser, color: blue]
+}
+
+// --- Docker Compose ---
+Docker Compose [color: gray] {
+  API [label: "api :8000", icon: docker, color: green]
+  Worker [label: "worker (snapshot risco 60s)", icon: docker, color: green]
+  Postgres [label: "PostgreSQL + pgvector", icon: postgresql, color: blue]
+  Redis [label: "Redis (cache TTL)", icon: redis, color: red]
+  LangfuseUI [label: "Langfuse :3000", icon: grafana, color: orange]
+}
+
+// --- Aplicação (dentro do container api) ---
+Banco Copilot [color: purple] {
+  APILayer [label: "API Layer", icon: api] {
+    FastAPI [label: "FastAPI + JWT + Rate Limit"]
+    Routes [label: "/copilot · /auth · /health · /metrics"]
+  }
+
+  Orchestration [label: "Orquestração", icon: flow-chart] {
+    LangGraph [label: "LangGraph StateGraph"]
+    CopilotState [label: "CopilotState + trace"]
+    Checkpointer [label: "AsyncPostgresSaver (memória)"]
+  }
+
+  Agents [label: "Agentes", icon: users] {
+    Supervisor [label: "Supervisor (roteamento determinístico)", color: yellow]
+    SQLAgent [label: "SQL Agent"]
+    RiskAgent [label: "Risk Agent"]
+    ReportAgent [label: "Report Agent"]
+    ComplianceAgent [label: "Compliance Agent"]
+    MCPAgent [label: "MCP Agent"]
+  }
+
+  Skills [label: "Skills reutilizáveis", icon: puzzle] {
+    GetCreditExposure
+    GetOverdueCustomers
+    CalculatePortfolioRisk
+    GenerateExecutiveSummary
+    GenerateBoardReport
+    GetCustomerData
+  }
+
+  Tools [label: "Tools", icon: wrench] {
+    PostgresTool [label: "Postgres Tool"]
+    MCPTool [label: "MCP Tool (in-process)"]
+    RAGTool [label: "RAG Tool (pgvector + flashrank)"]
+  }
+
+  DataLayer [label: "Data Layer", icon: database] {
+    Repositories [label: "Repositories (async SQLAlchemy 2)"]
+    Domain [label: "Domain Models + Enums"]
+  }
+
+  Services [label: "Services", icon: settings] {
+    LLMService [label: "LLM Service (roteamento híbrido)"]
+    LangfuseService [label: "Langfuse Service (traces/tokens)"]
+    CacheService [label: "Cache Service"]
+  }
+}
+
+// --- Externos ---
+Externos [color: gray] {
+  Ollama [label: "Ollama :11434", icon: server, color: green]
+  Gemma [label: "gemma3:4b (local)", icon: cpu, color: green]
+  OpenAI [label: "OpenAI API (fallback)", icon: openai]
+  MCPServer [label: "MCP Server (stdio standalone)", icon: server]
+}
+
+// --- Conexões ---
+ChatUI > API: REST + JWT
+API > LangGraph
+LangGraph > Supervisor
+Supervisor > SQLAgent, RiskAgent, ReportAgent, MCPAgent
+SQLAgent > Skills
+RiskAgent > Skills
+ReportAgent > Skills
+MCPAgent > MCPTool
+Skills > Tools
+Tools > Repositories
+Repositories > Postgres
+CacheService > Redis
+IntentAnalysis > LLMService
+Planning > LLMService
+RiskAnalysis > LLMService
+ResponseValidation > LLMService
+ReportGeneration > LLMService
+LLMService > Ollama: intent · planning · risk · compliance
+LLMService > OpenAI: report (+ fallback se Ollama falhar)
+Ollama > Gemma
+LangfuseService > LangfuseUI
+Checkpointer > Postgres
+Worker > CalculatePortfolioRisk
+CalculatePortfolioRisk > Postgres
+ReportAgent > ComplianceAgent
+MCPServer -.-> MCPTool: paridade de interface
+
+legend [position: bottom-left] {
+  [connection: -->, label: "Fluxo de request"]
+  [connection: -, label: "Integração opcional / standalone"]
+  [color: yellow, label: "Determinístico (sem LLM)"]
+  [color: green, label: "LLM local (Ollama / gemma3:4b)"]
+}
+
+
+// =============================================================================
+// DIAGRAMA 2 — Fluxo LangGraph (7 nós)
+// Crie um SEGUNDO elemento "Diagram as Code" no Eraser e cole este bloco
+// =============================================================================
+
+direction right
+colorMode pastel
+typeface clean
+
+START [shape: oval, color: green]
+IntentAnalysis [label: "Intent Analysis", icon: search, color: blue]
+Planning [label: "Planning", icon: list, color: blue]
+SkillSelection [label: "Skill Selection", icon: flow-chart, color: yellow]
+DataRetrieval [label: "Data Retrieval", icon: database, color: blue]
+RiskAnalysis [label: "Risk Analysis", icon: alert-triangle, color: orange]
+ReportGeneration [label: "Report Generation", icon: file-text, color: blue]
+ResponseValidation [label: "Response Validation", icon: shield, color: red]
+END [shape: oval, color: green]
+
+START > IntentAnalysis: question
+IntentAnalysis > Planning: intent + params
+Planning > SkillSelection: plan
+SkillSelection > DataRetrieval: agent + skills
+DataRetrieval > RiskAnalysis: retrieved_data
+RiskAnalysis > ReportGeneration: risk_assessment
+ReportGeneration > ResponseValidation: generated_report
+ResponseValidation > END: final_response
+
+CopilotState [label: "CopilotState enriquecido a cada nó", icon: database, color: purple]
+IntentAnalysis --> CopilotState
+Planning --> CopilotState
+SkillSelection --> CopilotState
+DataRetrieval --> CopilotState
+RiskAnalysis --> CopilotState
+ReportGeneration --> CopilotState
+ResponseValidation --> CopilotState
