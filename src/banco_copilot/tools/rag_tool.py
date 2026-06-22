@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from pydantic import SecretStr
+from flashrank import Ranker, RerankRequest
 
 from banco_copilot.config import Settings
 from banco_copilot.logging_config import get_logger
@@ -76,7 +78,8 @@ class RagTool:
             from langchain_openai import OpenAIEmbeddings
             from langchain_postgres import PGVector
 
-            embeddings = OpenAIEmbeddings(api_key=self._settings.openai_api_key)
+            open_api_key = SecretStr(secret_value=self._settings.openai_api_key or "")
+            embeddings = OpenAIEmbeddings(api_key=open_api_key)
             docs = self._load_documents()
 
             self._store = PGVector.from_documents(
@@ -101,8 +104,6 @@ class RagTool:
         if not self._settings.rag_rerank_enabled:
             return docs[:top_n]
         try:
-            from flashrank import Ranker, RerankRequest
-
             ranker = Ranker()
             passages = [{"id": i, "text": doc.page_content} for i, doc in enumerate(docs)]
             request = RerankRequest(query=query, passages=passages)
@@ -118,7 +119,7 @@ class RagTool:
         if not self.enabled:
             return []
         try:
-            candidates = self._store.similarity_search(query, k=self._settings.rag_fetch_k)
+            candidates = self._store.similarity_search(query, k=self._settings.rag_fetch_k) # type: ignore
             top_n = k if k is not None else self._settings.rag_rerank_top_n
             ranked = self._rerank(query, candidates, top_n)
             return [

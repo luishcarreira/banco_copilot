@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# ─── Imagem da aplicação Banco Copilot (API + worker) ─────────────────────────
+# ─── Imagem da aplicação Banco Copilot ────────────────────────────────────────
 FROM python:3.11-slim AS base
 
 ENV PYTHONUNBUFFERED=1 \
@@ -28,5 +28,4 @@ USER appuser
 
 EXPOSE 8000
 
-# Default: sobe a API. O serviço "worker" sobrescreve o command no compose.
 CMD ["uvicorn", "banco_copilot.main:app", "--host", "0.0.0.0", "--port", "8000"]

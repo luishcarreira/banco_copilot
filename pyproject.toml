@@ -36,6 +36,9 @@ dependencies = [
     "prometheus-client>=0.20",
     "tenacity>=8.3",
     "redis[asyncio]>=5.0",
+    "langchain-postgres>=0.0.17",
+    "flashrank>=0.2.10",
+    "fastmcp>=3.4.2",
 ]
 
 [project.optional-dependencies]

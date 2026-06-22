@@ -91,19 +91,6 @@ services:
         condition: service_healthy
     command: ["uvicorn", "banco_copilot.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
-  worker:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-    env_file: .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://copilot:copilot@postgres:5432/banco_copilot
-      OLLAMA_HOST: http://host.docker.internal:11434
-    depends_on:
-      postgres:
-        condition: service_healthy
-    command: ["python", "-m", "banco_copilot.worker"]
-
   # ─── Langfuse v3 (observabilidade) ─────────────────────────────────────────
   # A v3 é uma stack distribuída: web + worker + ClickHouse (OLAP) + MinIO (blob
   # storage de eventos), reusando o Postgres (db "langfuse") e o Redis já existentes.
